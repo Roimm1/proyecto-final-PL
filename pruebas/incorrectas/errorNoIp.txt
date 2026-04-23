@@ -1,0 +1,3 @@
+HOSTS
+    SWITCH switch1 IP 
+FIN HOSTS
