@@ -23,6 +23,12 @@ char nombreActual[64];
 char ipActual[20];
 char loopbackActual[20];
 bool tieneLoopback = false;
+char gvUsuario[64]  = "sshuser";
+char gvPassword[64] = "cisco";
+char gvBecome[4]    = "yes";
+bool tieneGvUsuario  = false;
+bool tieneGvPassword = false;
+bool tieneGvBecome   = false;
 
 bool validarOctetos(char *ip) {
 	int primerOcteto, segundoOcteto, tercerOcteto, cuartoOcteto;
@@ -97,8 +103,12 @@ void agregarRouter(char *nombre, char *ip, char *loopback) {
 	numRouters++;
 }
 
-void generarHosts() {
+void inicializarDirectorios() {
 	mkdir("configuracion", 0775);
+	mkdir("configuracion/group_vars", 0775);
+}
+
+void generarHosts() {
 	FILE *f = fopen("configuracion/hosts", "w");
 	if (f == NULL) {
 		fprintf(stderr, "ERROR: No se pudo crear el fichero hosts.\n");
@@ -120,19 +130,62 @@ void generarHosts() {
 	fclose(f);
 	printf("Fichero configuracion/hosts generado correctamente.\n");
 }
+
+void generarGroupVars() {
+	FILE *f = fopen("configuracion/group_vars/cisco.yml", "w");
+	if (f == NULL) {
+		fprintf(stderr, "ERROR: No se pudo crear el fichero group_vars/cisco.yml.\n");
+		return;
+	}
+	fprintf(f, "ansible_ssh_user: %s\n", gvUsuario);
+	fprintf(f, "ansible_password: %s\n", gvPassword);
+	fprintf(f, "ansible_become: %s\n", gvBecome);
+	fprintf(f, "ansible_connection: network_cli\n");
+	fprintf(f, "ansible_network_os: ios\n");
+	fprintf(f, "ansible_become_method: enable\n");
+	fprintf(f, "ansible_ssh_common_args: '-o StrictHostKeyChecking=no'\n");
+	fclose(f);
+	printf("Fichero configuracion/group_vars/cisco.yml generado correctamente.\n");
+}
+
+void generarAnsibleCfg() {
+	FILE *f = fopen("configuracion/ansible.cfg", "w");
+	if (f == NULL) {
+		fprintf(stderr, "ERROR: No se pudo crear el fichero ansible.cfg.\n");
+		return;
+	}
+	fprintf(f, "[defaults]\n");
+	fprintf(f, "inventory=/etc/ansible/hosts\n");
+	fclose(f);
+	printf("Fichero configuracion/ansible.cfg generado correctamente.\n");
+}
 %}
 
 %union {
 	char *cadena;
 }
+
 %token HOSTS FIN SWITCH ROUTER IP LOOPBACK
+%token GROUP_VARS USUARIO PASSWORD BECOME YES NO
 %token <cadena> IPV4 ID
 
 %start programa
 
 %%
 
-programa : HOSTS listaDispositivos FIN HOSTS
+programa : listaBloques
+	{ generarGroupVars(); generarAnsibleCfg(); }
+	;
+
+listaBloques : listaBloques bloque
+	| /* vacio */
+	;
+
+bloque : bloqueHosts
+	| bloqueGroupVars
+	;
+
+bloqueHosts : HOSTS listaDispositivos FIN HOSTS
 	{ generarHosts(); free(switches); free(routers); }
 	;
 
@@ -148,12 +201,12 @@ dispositivo : SWITCH ID IP IPV4 loopbackOpcional
 		if (tieneLoopback) {
 			validarIP(loopbackActual);
 			agregarSwitch(nombreActual, ipActual, loopbackActual);
-		} 
+		}
 		else agregarSwitch(nombreActual, ipActual, NULL);
 		tieneLoopback = false;
 	}
 	| SWITCH ID error
-    	{ yyerror("Se esperaba IP seguido de una direccion tras el nombre del switch."); }
+		{ yyerror("Se esperaba IP seguido de una direccion tras el nombre del switch."); }
 	| ROUTER ID IP IPV4 loopbackOpcional
 	{
 		strcpy(nombreActual, $2);
@@ -162,14 +215,12 @@ dispositivo : SWITCH ID IP IPV4 loopbackOpcional
 		if (tieneLoopback) {
 			validarIP(loopbackActual);
 			agregarRouter(nombreActual, ipActual, loopbackActual);
-		} 
+		}
 		else agregarRouter(nombreActual, ipActual, NULL);
 		tieneLoopback = false;
 	}
 	| ROUTER ID error
-		{
-			yyerror("Se esperaba IP seguido de una direccion tras el nombre del router.");
-		}
+		{ yyerror("Se esperaba IP seguido de una direccion tras el nombre del router."); }
 	;
 
 loopbackOpcional : LOOPBACK IPV4
@@ -178,6 +229,39 @@ loopbackOpcional : LOOPBACK IPV4
 		tieneLoopback = true;
 	}
 	|
+	;
+
+bloqueGroupVars : GROUP_VARS listaGroupVars FIN GROUP_VARS
+	;
+
+listaGroupVars : listaGroupVars campoGroupVars
+	| 
+	;
+
+campoGroupVars : USUARIO ID
+	{
+		if (tieneGvUsuario) yyerror("El campo USUARIO aparece mas de una vez en GROUP_VARS.");
+		strcpy(gvUsuario, $2);
+		tieneGvUsuario = true;
+	}
+	| PASSWORD ID
+	{
+		if (tieneGvPassword) yyerror("El campo PASSWORD aparece mas de una vez en GROUP_VARS.");
+		strcpy(gvPassword, $2);
+		tieneGvPassword = true;
+	}
+	| BECOME YES
+	{
+		if (tieneGvBecome) yyerror("El campo BECOME aparece mas de una vez en GROUP_VARS.");
+		strcpy(gvBecome, "yes");
+		tieneGvBecome = true;
+	}
+	| BECOME NO
+	{
+		if (tieneGvBecome) yyerror("El campo BECOME aparece mas de una vez en GROUP_VARS.");
+		strcpy(gvBecome, "no");
+		tieneGvBecome = true;
+	}
 	;
 
 %%
@@ -199,6 +283,7 @@ int main(int argc, char *argv[]) {
 			fprintf(stderr, "Uso: %s [fichero_entrada]\n", argv[0]);
 			return 1;
 	}
+	inicializarDirectorios();
 	yyparse();
 	if (argc == 2) fclose(yyin);
 	return 0;
