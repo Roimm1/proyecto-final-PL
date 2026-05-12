@@ -1,164 +1,8 @@
 %{
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
-#include <stdbool.h>
-#include <sys/stat.h>
+#include "netconfigFunciones.h"
 
-extern int numLinea;
 extern int yylex(void);
 void yyerror(char const *msg);
-
-typedef struct {
-	char nombre[64];
-	char ip[20];
-	char loopback[20];
-} Dispositivo;
-
-Dispositivo *switches = NULL;
-Dispositivo *routers  = NULL;
-int numSwitches   = 0;
-int numRouters    = 0;
-char nombreActual[64];
-char ipActual[20];
-char loopbackActual[20];
-bool tieneLoopback = false;
-char gvUsuario[64]  = "sshuser";
-char gvPassword[64] = "cisco";
-char gvBecome[4]    = "yes";
-bool tieneGvUsuario  = false;
-bool tieneGvPassword = false;
-bool tieneGvBecome   = false;
-
-bool validarOctetos(char *ip) {
-	int primerOcteto, segundoOcteto, tercerOcteto, cuartoOcteto;
-	if (sscanf(ip, "%d.%d.%d.%d", &primerOcteto, &segundoOcteto, &tercerOcteto, &cuartoOcteto) != 4) return false;
-	return (primerOcteto >= 0 && primerOcteto <= 255 && segundoOcteto >= 0 && segundoOcteto <= 255 && tercerOcteto >= 0 && tercerOcteto <= 255 && cuartoOcteto >= 0 && cuartoOcteto <= 255);
-}
-
-void comprobarIPReservada(char *ip) {
-	int primerOcteto, segundoOcteto, tercerOcteto, cuartoOcteto;
-	sscanf(ip, "%d.%d.%d.%d", &primerOcteto, &segundoOcteto, &tercerOcteto, &cuartoOcteto);
-	if (primerOcteto == 0) {
-		fprintf(stderr, "Error en linea %d. La IP %s es una direccion no especificada (0.x.x.x).\n", numLinea, ip);
-		exit(1);
-	}
-	if (primerOcteto == 127) {
-		fprintf(stderr, "Error en linea %d. La IP %s es una direccion de loopback del sistema (127.x.x.x).\n", numLinea, ip);
-		exit(1);
-	}
-	if (primerOcteto == 169 && segundoOcteto == 254) {
-		fprintf(stderr, "Error en linea %d. La IP %s es una direccion APIPA de autoconfiguracion (169.254.x.x).\n", numLinea, ip);
-		exit(1);
-	}
-	if (primerOcteto >= 224 && primerOcteto <= 239) {
-		fprintf(stderr, "Error en linea %d. La IP %s es una direccion multicast (224.x.x.x - 239.x.x.x).\n", numLinea, ip);
-		exit(1);
-	}
-	if (primerOcteto == 255 && segundoOcteto == 255 && tercerOcteto == 255 && cuartoOcteto == 255) {
-		fprintf(stderr, "Error en linea %d. La IP %s es la direccion de broadcast limitado (255.255.255.255).\n", numLinea, ip);
-		exit(1);
-	}
-}
-
-bool ipDuplicada(char *ip) {
-	for (int i = 0; i < numSwitches; i++) {
-		if (strcmp(switches[i].ip, ip) == 0) return true;
-		if (switches[i].loopback[0] != '\0' && strcmp(switches[i].loopback, ip) == 0) return true;
-	}
-	for (int i = 0; i < numRouters; i++) {
-		if (strcmp(routers[i].ip, ip) == 0) return true;
-		if (routers[i].loopback[0] != '\0' && strcmp(routers[i].loopback, ip) == 0) return true;
-	}
-	return false;
-}
-
-void validarIP(char *ip) {
-	if (!validarOctetos(ip)) {
-		fprintf(stderr, "Error en linea %d. La IP %s tiene octetos fuera del rango 0-255.\n", numLinea, ip);
-		exit(1);
-	}
-	comprobarIPReservada(ip);
-	if (ipDuplicada(ip)) {
-		fprintf(stderr, "Error en linea %d. La IP %s ya esta asignada a otro dispositivo.\n", numLinea, ip);
-		exit(1);
-	}
-}
-
-void agregarSwitch(char *nombre, char *ip, char *loopback) {
-	switches = realloc(switches, (numSwitches + 1) * sizeof(Dispositivo));
-	strcpy(switches[numSwitches].nombre, nombre);
-	strcpy(switches[numSwitches].ip, ip);
-	if (loopback != NULL) strcpy(switches[numSwitches].loopback, loopback);
-	else switches[numSwitches].loopback[0] = '\0';
-	numSwitches++;
-}
-
-void agregarRouter(char *nombre, char *ip, char *loopback) {
-	routers = realloc(routers, (numRouters + 1) * sizeof(Dispositivo));
-	strcpy(routers[numRouters].nombre, nombre);
-	strcpy(routers[numRouters].ip, ip);
-	if (loopback != NULL) strcpy(routers[numRouters].loopback, loopback);
-	else routers[numRouters].loopback[0] = '\0';
-	numRouters++;
-}
-
-void inicializarDirectorios() {
-	mkdir("configuracion", 0775);
-	mkdir("configuracion/group_vars", 0775);
-}
-
-void generarHosts() {
-	FILE *f = fopen("configuracion/hosts", "w");
-	if (f == NULL) {
-		fprintf(stderr, "ERROR: No se pudo crear el fichero hosts.\n");
-		return;
-	}
-	fprintf(f, "[switches]\n");
-	for (int i = 0; i < numSwitches; i++) {
-		fprintf(f, "%s ansible_host=%s", switches[i].nombre, switches[i].ip);
-		if (switches[i].loopback[0] != '\0') fprintf(f, " loopback_ip=%s", switches[i].loopback);
-		fprintf(f, "\n");
-	}
-	fprintf(f, "\n[routers]\n");
-	for (int i = 0; i < numRouters; i++) {
-		fprintf(f, "%s ansible_host=%s", routers[i].nombre, routers[i].ip);
-		if (routers[i].loopback[0] != '\0') fprintf(f, " loopback_ip=%s", routers[i].loopback);
-		fprintf(f, "\n");
-	}
-	fprintf(f, "\n[cisco:children]\nswitches\nrouters\n");
-	fclose(f);
-	printf("Fichero configuracion/hosts generado correctamente.\n");
-}
-
-void generarGroupVars() {
-	FILE *f = fopen("configuracion/group_vars/cisco.yml", "w");
-	if (f == NULL) {
-		fprintf(stderr, "ERROR: No se pudo crear el fichero group_vars/cisco.yml.\n");
-		return;
-	}
-	fprintf(f, "ansible_ssh_user: %s\n", gvUsuario);
-	fprintf(f, "ansible_password: %s\n", gvPassword);
-	fprintf(f, "ansible_become: %s\n", gvBecome);
-	fprintf(f, "ansible_connection: network_cli\n");
-	fprintf(f, "ansible_network_os: ios\n");
-	fprintf(f, "ansible_become_method: enable\n");
-	fprintf(f, "ansible_ssh_common_args: '-o StrictHostKeyChecking=no'\n");
-	fclose(f);
-	printf("Fichero configuracion/group_vars/cisco.yml generado correctamente.\n");
-}
-
-void generarAnsibleCfg() {
-	FILE *f = fopen("configuracion/ansible.cfg", "w");
-	if (f == NULL) {
-		fprintf(stderr, "ERROR: No se pudo crear el fichero ansible.cfg.\n");
-		return;
-	}
-	fprintf(f, "[defaults]\n");
-	fprintf(f, "inventory=/etc/ansible/hosts\n");
-	fclose(f);
-	printf("Fichero configuracion/ansible.cfg generado correctamente.\n");
-}
 %}
 
 %union {
@@ -167,7 +11,12 @@ void generarAnsibleCfg() {
 
 %token HOSTS FIN SWITCH ROUTER IP LOOPBACK
 %token GROUP_VARS USUARIO PASSWORD BECOME YES NO
-%token <cadena> IPV4 ID
+%token PLAYBOOK DISPOSITIVO INTERFAZ DIRECCION MASCARA ACTIVAR DESACTIVAR
+%token BACKUP RECUPERAR SHOW INTERFACES CONFIGURACION VERSION CDP LLDP
+%token MODO ACCESS TRUNK VLAN NOMBRE SPANNING_TREE RAPID_PVST VTP TRANSPARENTE
+%token OSPF RED AREA PASIVA ACL PERMIT DENY TCP UDP ANY PUERTO
+%token COMANDO BLOQUE SUBCOMANDO
+%token <cadena> IPV4 ID CADENA NUMERO
 
 %start programa
 
@@ -183,10 +32,11 @@ listaBloques : listaBloques bloque
 
 bloque : bloqueHosts
 	| bloqueGroupVars
+	| bloquePlaybook
 	;
 
 bloqueHosts : HOSTS listaDispositivos FIN HOSTS
-	{ generarHosts(); free(switches); free(routers); }
+	{ generarHosts(); estado.tieneHosts = true; }
 	;
 
 listaDispositivos : listaDispositivos dispositivo
@@ -195,29 +45,29 @@ listaDispositivos : listaDispositivos dispositivo
 
 dispositivo : SWITCH ID IP IPV4 loopbackOpcional
 	{
-		strcpy(nombreActual, $2);
+		strcpy(estado.nombreActual, $2);
 		validarIP($4);
-		strcpy(ipActual, $4);
-		if (tieneLoopback) {
-			validarIP(loopbackActual);
-			agregarSwitch(nombreActual, ipActual, loopbackActual);
+		strcpy(estado.ipActual, $4);
+		if (estado.tieneLoopback) {
+			validarIP(estado.loopbackActual);
+			agregarSwitch(estado.nombreActual, estado.ipActual, estado.loopbackActual);
 		}
-		else agregarSwitch(nombreActual, ipActual, NULL);
-		tieneLoopback = false;
+		else agregarSwitch(estado.nombreActual, estado.ipActual, NULL);
+		estado.tieneLoopback = false;
 	}
 	| SWITCH ID error
 		{ yyerror("Se esperaba IP seguido de una direccion tras el nombre del switch."); }
 	| ROUTER ID IP IPV4 loopbackOpcional
 	{
-		strcpy(nombreActual, $2);
+		strcpy(estado.nombreActual, $2);
 		validarIP($4);
-		strcpy(ipActual, $4);
-		if (tieneLoopback) {
-			validarIP(loopbackActual);
-			agregarRouter(nombreActual, ipActual, loopbackActual);
+		strcpy(estado.ipActual, $4);
+		if (estado.tieneLoopback) {
+			validarIP(estado.loopbackActual);
+			agregarRouter(estado.nombreActual, estado.ipActual, estado.loopbackActual);
 		}
-		else agregarRouter(nombreActual, ipActual, NULL);
-		tieneLoopback = false;
+		else agregarRouter(estado.nombreActual, estado.ipActual, NULL);
+		estado.tieneLoopback = false;
 	}
 	| ROUTER ID error
 		{ yyerror("Se esperaba IP seguido de una direccion tras el nombre del router."); }
@@ -225,8 +75,8 @@ dispositivo : SWITCH ID IP IPV4 loopbackOpcional
 
 loopbackOpcional : LOOPBACK IPV4
 	{
-		strcpy(loopbackActual, $2);
-		tieneLoopback = true;
+		strcpy(estado.loopbackActual, $2);
+		estado.tieneLoopback = true;
 	}
 	|
 	;
@@ -235,33 +85,245 @@ bloqueGroupVars : GROUP_VARS listaGroupVars FIN GROUP_VARS
 	;
 
 listaGroupVars : listaGroupVars campoGroupVars
-	| 
+	|
 	;
 
 campoGroupVars : USUARIO ID
 	{
-		if (tieneGvUsuario) yyerror("El campo USUARIO aparece mas de una vez en GROUP_VARS.");
-		strcpy(gvUsuario, $2);
-		tieneGvUsuario = true;
+		if (estado.tieneGvUsuario) yyerror("El campo USUARIO aparece mas de una vez en GROUP_VARS.");
+		strcpy(estado.gvUsuario, $2);
+		estado.tieneGvUsuario = true;
 	}
 	| PASSWORD ID
 	{
-		if (tieneGvPassword) yyerror("El campo PASSWORD aparece mas de una vez en GROUP_VARS.");
-		strcpy(gvPassword, $2);
-		tieneGvPassword = true;
+		if (estado.tieneGvPassword) yyerror("El campo PASSWORD aparece mas de una vez en GROUP_VARS.");
+		strcpy(estado.gvPassword, $2);
+		estado.tieneGvPassword = true;
 	}
 	| BECOME YES
 	{
-		if (tieneGvBecome) yyerror("El campo BECOME aparece mas de una vez en GROUP_VARS.");
-		strcpy(gvBecome, "yes");
-		tieneGvBecome = true;
+		if (estado.tieneGvBecome) yyerror("El campo BECOME aparece mas de una vez en GROUP_VARS.");
+		strcpy(estado.gvBecome, "yes");
+		estado.tieneGvBecome = true;
 	}
 	| BECOME NO
 	{
-		if (tieneGvBecome) yyerror("El campo BECOME aparece mas de una vez en GROUP_VARS.");
-		strcpy(gvBecome, "no");
-		tieneGvBecome = true;
+		if (estado.tieneGvBecome) yyerror("El campo BECOME aparece mas de una vez en GROUP_VARS.");
+		strcpy(estado.gvBecome, "no");
+		estado.tieneGvBecome = true;
 	}
+	;
+
+bloquePlaybook : PLAYBOOK { iniciarPlaybook(); } opcionBackup opcionRecuperar listaDispositivos_playbook FIN PLAYBOOK
+	{ cerrarPlaybook(); estado.tienePlaybook = true; }
+	;
+
+opcionBackup : BACKUP
+	{
+		if (estado.tieneRecuperar) yyerror("No se puede usar BACKUP y RECUPERAR a la vez.");
+		estado.tieneBackup = true;
+		generarBackups();
+	}
+	| /* vacio */
+	;
+
+opcionRecuperar : listaRecuperar
+	| /* vacio */
+	;
+
+listaRecuperar : listaRecuperar RECUPERAR ID
+	{
+		if (estado.tieneBackup) yyerror("No se puede usar BACKUP y RECUPERAR a la vez.");
+		estado.tieneRecuperar = true;
+		generarTaskRecuperar($3);
+	}
+	| RECUPERAR ID
+	{
+		if (estado.tieneBackup) yyerror("No se puede usar BACKUP y RECUPERAR a la vez.");
+		estado.tieneRecuperar = true;
+		generarTaskRecuperar($2);
+	}
+	;
+
+listaDispositivos_playbook : listaDispositivos_playbook dispositivoPlaybook
+	| dispositivoPlaybook
+	;
+
+dispositivoPlaybook : DISPOSITIVO ROUTER ID
+	{
+		strcpy(estado.tipoDispositivoActual, "router");
+		strcpy(estado.nombreDispositivoActual, $3);
+		validarDispositivoEnHosts($3, "router");
+	}
+	listaConfigRouter FIN DISPOSITIVO
+	| DISPOSITIVO SWITCH ID
+	{
+		strcpy(estado.tipoDispositivoActual, "switch");
+		strcpy(estado.nombreDispositivoActual, $3);
+		validarDispositivoEnHosts($3, "switch");
+	}
+	listaConfigSwitch FIN DISPOSITIVO
+	;
+
+listaConfigRouter : listaConfigRouter configRouter
+	| /* vacio */
+	;
+
+configRouter : bloqueInterfazRouter
+	| bloqueOspf
+	| bloqueAcl
+	| CDP ACTIVAR
+		{ generarTaskCdpLldp("cdp"); }
+	| LLDP ACTIVAR
+		{ generarTaskCdpLldp("lldp"); }
+	| bloqueShow
+	| COMANDO CADENA
+		{ generarTaskComando($2); }
+	| bloqueComandoGenerico
+	;
+
+listaConfigSwitch : listaConfigSwitch configSwitch
+	| /* vacio */
+	;
+
+configSwitch : bloqueInterfazSwitch
+	| VLAN NUMERO NOMBRE ID
+		{ generarTaskVlan($2, $4); }
+	| VLAN NUMERO
+		{ generarTaskVlan($2, NULL); }
+	| SPANNING_TREE RAPID_PVST
+		{ generarTaskSpanningTree("rapid-pvst"); }
+	| VTP TRANSPARENTE
+		{ generarTaskVtp("transparent"); }
+	| CDP ACTIVAR
+		{ generarTaskCdpLldp("cdp"); }
+	| LLDP ACTIVAR
+		{ generarTaskCdpLldp("lldp"); }
+	| bloqueShow
+	| COMANDO CADENA
+		{ generarTaskComando($2); }
+	| bloqueComandoGenerico
+	;
+
+bloqueInterfazRouter : INTERFAZ ID
+	{
+		strcpy(estado.interfazActual, $2);
+		estado.tieneDireccion = false;
+		estado.activarInterfaz = true;
+	}
+	listaConfigInterfazRouter FIN INTERFAZ
+	{
+		if (!estado.tieneDireccion)
+			yyerror("Se esperaba DIRECCION dentro de INTERFAZ para un router.");
+		generarTaskInterfazRouter(estado.interfazActual, estado.ipInterfazActual, estado.mascaraInterfazActual, estado.activarInterfaz);
+	}
+	;
+
+listaConfigInterfazRouter : listaConfigInterfazRouter configInterfazRouter
+	| /* vacio */
+	;
+
+configInterfazRouter : DIRECCION IPV4 MASCARA IPV4
+	{
+		strcpy(estado.ipInterfazActual, $2);
+		strcpy(estado.mascaraInterfazActual, $4);
+		estado.tieneDireccion = true;
+	}
+	| ACTIVAR   { estado.activarInterfaz = true; }
+	| DESACTIVAR { estado.activarInterfaz = false; }
+	;
+
+bloqueInterfazSwitch : INTERFAZ ID
+	{
+		strcpy(estado.interfazActual, $2);
+		estado.tieneModo = false;
+		estado.tieneVlanInterfaz = false;
+	}
+	listaConfigInterfazSwitch FIN INTERFAZ
+	{
+		if (!estado.tieneModo)
+			yyerror("Se esperaba MODO dentro de INTERFAZ para un switch.");
+		generarTaskInterfazSwitch(estado.interfazActual, estado.modoInterfazActual, estado.tieneVlanInterfaz ? estado.vlanInterfazActual : NULL);
+	}
+	;
+
+listaConfigInterfazSwitch : listaConfigInterfazSwitch configInterfazSwitch
+	| /* vacio */
+	;
+
+configInterfazSwitch : MODO ACCESS
+	{
+		strcpy(estado.modoInterfazActual, "access");
+		estado.tieneModo = true;
+	}
+	| MODO TRUNK
+	{
+		strcpy(estado.modoInterfazActual, "trunk");
+		estado.tieneModo = true;
+	}
+	| VLAN NUMERO
+	{
+		strcpy(estado.vlanInterfazActual, $2);
+		estado.tieneVlanInterfaz = true;
+	}
+	;
+
+bloqueOspf : OSPF NUMERO
+	{ strcpy(estado.ospfProceso, $2); }
+	listaConfigOspf FIN OSPF
+	{ generarTaskOspf(); }
+	;
+
+listaConfigOspf : listaConfigOspf configOspf
+	| /* vacio */
+	;
+
+configOspf : RED IPV4 MASCARA IPV4 AREA NUMERO
+	{ agregarRedOspf($2, $4, $6); }
+	| PASIVA ID
+	{ agregarPasivaOspf($2); }
+	;
+
+bloqueAcl : ACL ID
+	{ strcpy(estado.aclNombre, $2); }
+	listaReglas FIN ACL
+	{ generarTaskAcl(); }
+	;
+
+listaReglas : listaReglas regla
+	| regla
+	;
+
+regla : PERMIT TCP IPV4 IPV4 ANY PUERTO NUMERO
+	{ agregarReglaAcl("permit", "tcp", $3, $4, $7); }
+	| PERMIT UDP IPV4 IPV4 ANY PUERTO NUMERO
+	{ agregarReglaAcl("permit", "udp", $3, $4, $7); }
+	| DENY TCP ANY ANY PUERTO NUMERO
+	{ agregarReglaAcl("deny", "tcp", "any", "any", $6); }
+	| DENY UDP ANY ANY PUERTO NUMERO
+	{ agregarReglaAcl("deny", "udp", "any", "any", $6); }
+	;
+
+bloqueShow : SHOW INTERFACES
+	{ generarTaskShow("show interfaces", "interfaces"); }
+	| SHOW CONFIGURACION
+	{ generarTaskShow("show running-config", "configuracion"); }
+	| SHOW VERSION
+	{ generarTaskShow("show version", "version"); }
+	| SHOW IP
+	{ generarTaskShow("show ip interface brief", "ip_interface_brief"); }
+	;
+
+bloqueComandoGenerico : BLOQUE CADENA
+	{ strcpy(estado.bloqueParents, $2); }
+	listaSubcomandos FIN BLOQUE
+	{ generarTaskBloqueGenerico(); }
+	;
+
+listaSubcomandos : listaSubcomandos SUBCOMANDO CADENA
+	{ agregarSubcomando($3); }
+	| SUBCOMANDO CADENA
+	{ agregarSubcomando($2); }
 	;
 
 %%
@@ -285,7 +347,13 @@ int main(int argc, char *argv[]) {
 	}
 	inicializarDirectorios();
 	yyparse();
+	if (!estado.tienePlaybook) {
+		fprintf(stderr, "Error. Es obligatorio declarar un bloque PLAYBOOK.\n");
+		exit(1);
+	}
 	if (argc == 2) fclose(yyin);
+	free(estado.switches);
+	free(estado.routers);
 	return 0;
 }
 
